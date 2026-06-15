@@ -1,0 +1,516 @@
+import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+
+public class BowlingClubApp {
+
+    // ---------- Хранилища данных ----------
+    private static Map<String, User> users = new HashMap<>();          // email -> User
+    private static List<MenuItem> menu = new ArrayList<>();
+    private static List<Promotion> promotions = new ArrayList<>();
+    private static List<Booking> bookings = new ArrayList<>();
+    private static Map<String, Cart> carts = new HashMap<>();          // email -> Cart
+
+    private static User currentUser = null;
+    private static Scanner scanner = new Scanner(System.in);
+
+    // ---------- Модели ----------
+    static class User {
+        String email;
+        String passwordHash;
+        String phone;
+        int bonusPoints;
+        String role; // "USER" или "ADMIN"
+
+        User(String email, String passwordHash, String phone, String role) {
+            this.email = email;
+            this.passwordHash = passwordHash;
+            this.phone = phone;
+            this.bonusPoints = 0;
+            this.role = role;
+        }
+    }
+
+    static class MenuItem {
+        int id;
+        String name;
+        String category;
+        String description;
+        double price;
+        boolean active;
+
+        MenuItem(int id, String name, String category, String description, double price, boolean active) {
+            this.id = id;
+            this.name = name;
+            this.category = category;
+            this.description = description;
+            this.price = price;
+            this.active = active;
+        }
+    }
+
+    static class CartItem {
+        MenuItem item;
+        int quantity;
+
+        CartItem(MenuItem item, int quantity) {
+            this.item = item;
+            this.quantity = quantity;
+        }
+    }
+
+    static class Cart {
+        List<CartItem> items = new ArrayList<>();
+    }
+
+    static class Promotion {
+        String title;
+        String description;
+        LocalDate startDate;
+        LocalDate endDate;
+
+        Promotion(String title, String description, LocalDate startDate, LocalDate endDate) {
+            this.title = title;
+            this.description = description;
+            this.startDate = startDate;
+            this.endDate = endDate;
+        }
+
+        boolean isActive() {
+            LocalDate now = LocalDate.now();
+            return (startDate.isBefore(now) || startDate.isEqual(now)) &&
+                    (endDate.isAfter(now) || endDate.isEqual(now));
+        }
+    }
+
+    static class Booking {
+        String email;          // может быть null для гостя
+        LocalDate date;
+        LocalTime time;
+        int lanesQty;
+        String phone;
+        String comment;
+        String status; // PENDING, CONFIRMED, CANCELLED
+
+        Booking(String email, LocalDate date, LocalTime time, int lanesQty, String phone, String comment) {
+            this.email = email;
+            this.date = date;
+            this.time = time;
+            this.lanesQty = lanesQty;
+            this.phone = phone;
+            this.comment = comment;
+            this.status = "PENDING";
+        }
+    }
+
+    // ---------- Вспомогательные методы ----------
+    private static String hashPassword(String password) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(password.getBytes("UTF-8"));
+            StringBuilder hexString = new StringBuilder();
+            for (byte b : hash) {
+                String hex = Integer.toHexString(0xff & b);
+                if (hex.length() == 1) hexString.append('0');
+                hexString.append(hex);
+            }
+            return hexString.toString();
+        } catch (Exception e) {
+            throw new RuntimeException("Ошибка хэширования", e);
+        }
+    }
+
+    private static boolean validateEmail(String email) {
+        return email != null && email.matches("^[A-Za-z0-9+_.-]+@(.+)$");
+    }
+
+    private static boolean validatePassword(String password) {
+        return password != null && password.length() >= 6;
+    }
+
+    // ---------- Инициализация тестовых данных ----------
+    private static void initData() {
+        // Меню
+        menu.add(new MenuItem(1, "Цезарь с курицей", "Салаты", "Классический Цезарь", 350, true));
+        menu.add(new MenuItem(2, "Греческий салат", "Салаты", "Овощи, фета, оливки", 280, true));
+        menu.add(new MenuItem(3, "Бургер говяжий", "Горячее", "200г говядины, сыр, соус", 420, true));
+        menu.add(new MenuItem(4, "Картошка фри", "Гарниры", "Хрустящая", 150, true));
+        menu.add(new MenuItem(5, "Пиво светлое 0.5", "Напитки", "Жигулёвское", 180, true));
+        menu.add(new MenuItem(6, "Морс клюквенный", "Напитки", "Домашний", 120, true));
+        menu.add(new MenuItem(7, "Чизкейк", "Десерты", "Нью-Йорк", 250, true));
+
+        // Акции
+        promotions.add(new Promotion("Счастливые часы", "Скидка 20% на боулинг с 12:00 до 16:00 в будни",
+                LocalDate.now().minusDays(10), LocalDate.now().plusMonths(1)));
+        promotions.add(new Promotion("Семейный день", "Детская дорожка бесплатно при заказе двух взрослых",
+                LocalDate.now().minusDays(5), LocalDate.now().plusMonths(2)));
+
+        // Администратор по умолчанию
+        String adminHash = hashPassword("admin123");
+        users.put("admin@bowling.ru", new User("admin@bowling.ru", adminHash, "88001234567", "ADMIN"));
+
+        // Обычный тестовый пользователь
+        String userHash = hashPassword("user123");
+        users.put("user@example.com", new User("user@example.com", userHash, "89001234567", "USER"));
+    }
+
+    // ---------- UI и бизнес-логика ----------
+    private static void showMainMenu() {
+        System.out.println("\n======= БОУЛИНГ-КЛУБ =======");
+        if (currentUser == null) {
+            System.out.println("1. Вход");
+            System.out.println("2. Регистрация");
+            System.out.println("3. Просмотр меню (гость)");
+            System.out.println("4. Просмотр акций");
+            System.out.println("5. Информация о клубе");
+            System.out.println("0. Выход");
+        } else {
+            System.out.println("Добро пожаловать, " + currentUser.email + " (бонусов: " + currentUser.bonusPoints + ")");
+            System.out.println("1. Меню ресторана (корзина)");
+            System.out.println("2. Бронирование дорожек");
+            System.out.println("3. Акции и бонусы");
+            System.out.println("4. Новинки и развлечения");
+            System.out.println("5. Мои бронирования");
+            if (currentUser.role.equals("ADMIN")) System.out.println("6. Админ-панель");
+            System.out.println("0. Выйти из аккаунта");
+        }
+        System.out.print("Ваш выбор: ");
+    }
+
+    // Регистрация
+    private static void register() {
+        System.out.print("Email: ");
+        String email = scanner.nextLine().trim();
+        if (!validateEmail(email)) {
+            System.out.println("Неверный формат email!");
+            return;
+        }
+        if (users.containsKey(email)) {
+            System.out.println("Email уже зарегистрирован!");
+            return;
+        }
+        System.out.print("Пароль (мин. 6 символов): ");
+        String password = scanner.nextLine();
+        if (!validatePassword(password)) {
+            System.out.println("Пароль слишком короткий!");
+            return;
+        }
+        System.out.print("Подтвердите пароль: ");
+        String confirm = scanner.nextLine();
+        if (!password.equals(confirm)) {
+            System.out.println("Пароли не совпадают!");
+            return;
+        }
+        System.out.print("Телефон: ");
+        String phone = scanner.nextLine();
+        String hash = hashPassword(password);
+        User newUser = new User(email, hash, phone, "USER");
+        users.put(email, newUser);
+        System.out.println("Регистрация успешна! Теперь войдите.");
+    }
+
+    // Вход
+    private static void login() {
+        System.out.print("Email: ");
+        String email = scanner.nextLine().trim();
+        System.out.print("Пароль: ");
+        String password = scanner.nextLine();
+        User user = users.get(email);
+        if (user != null && user.passwordHash.equals(hashPassword(password))) {
+            currentUser = user;
+            // восстанавливаем корзину, если была
+            carts.putIfAbsent(currentUser.email, new Cart());
+            System.out.println("Добро пожаловать, " + currentUser.email);
+        } else {
+            System.out.println("Неверный email или пароль.");
+        }
+    }
+
+    // Просмотр меню (с возможностью добавления в корзину для авторизованных)
+    private static void showMenu() {
+        System.out.println("\n--- МЕНЮ РЕСТОРАНА ---");
+        Map<String, List<MenuItem>> byCategory = menu.stream()
+                .filter(m -> m.active)
+                .collect(Collectors.groupingBy(m -> m.category));
+
+        for (Map.Entry<String, List<MenuItem>> entry : byCategory.entrySet()) {
+            System.out.println("\n== " + entry.getKey() + " ==");
+            for (MenuItem item : entry.getValue()) {
+                System.out.printf("%d. %s - %.2f руб.\n   %s\n", item.id, item.name, item.price, item.description);
+            }
+        }
+
+        if (currentUser != null) {
+            System.out.print("\nДобавить блюдо в корзину? (введите id или 0 для выхода): ");
+            int id = Integer.parseInt(scanner.nextLine());
+            if (id != 0) {
+                menu.stream().filter(m -> m.id == id && m.active).findFirst().ifPresentOrElse(item -> {
+                    System.out.print("Количество: ");
+                    int qty = Integer.parseInt(scanner.nextLine());
+                    Cart cart = carts.get(currentUser.email);
+                    Optional<CartItem> existing = cart.items.stream().filter(ci -> ci.item.id == id).findFirst();
+                    if (existing.isPresent()) {
+                        existing.get().quantity += qty;
+                    } else {
+                        cart.items.add(new CartItem(item, qty));
+                    }
+                    System.out.println("Добавлено!");
+                }, () -> System.out.println("Блюдо не найдено."));
+            }
+        }
+    }
+
+    // Просмотр корзины и оформление заказа
+    private static void showCartAndCheckout() {
+        if (currentUser == null) {
+            System.out.println("Требуется авторизация для заказа.");
+            return;
+        }
+        Cart cart = carts.get(currentUser.email);
+        if (cart.items.isEmpty()) {
+            System.out.println("Корзина пуста.");
+            return;
+        }
+        System.out.println("\n--- ВАША КОРЗИНА ---");
+        double total = 0;
+        for (CartItem ci : cart.items) {
+            double sum = ci.item.price * ci.quantity;
+            total += sum;
+            System.out.printf("%s x%d = %.2f руб.\n", ci.item.name, ci.quantity, sum);
+        }
+        System.out.printf("ИТОГО: %.2f руб.\n", total);
+        System.out.print("Оформить заказ? (да/нет): ");
+        if (scanner.nextLine().equalsIgnoreCase("да")) {
+            // Здесь можно было бы сохранить заказ в отдельный список, но упростим: очищаем корзину
+            cart.items.clear();
+            System.out.println("Заказ оформлен! В ближайшее время с вами свяжется администратор.");
+        }
+    }
+
+    // Бронирование дорожки
+    private static void bookLane() {
+        System.out.println("\n--- БРОНИРОВАНИЕ ДОРОЖКИ ---");
+        System.out.println("Цены: 1 дорожка (до 6 чел) - 1500 руб/час, вечером (18-24) - 2000 руб/час");
+        System.out.println("Инструкция: выберите дату, время, количество дорожек, оставьте телефон.");
+        LocalDate date = null;
+        while (date == null) {
+            System.out.print("Дата (ГГГГ-ММ-ДД): ");
+            try {
+                date = LocalDate.parse(scanner.nextLine(), DateTimeFormatter.ISO_LOCAL_DATE);
+                if (date.isBefore(LocalDate.now())) {
+                    System.out.println("Дата не может быть в прошлом.");
+                    date = null;
+                }
+            } catch (Exception e) {
+                System.out.println("Неверный формат.");
+            }
+        }
+        LocalTime time = null;
+        while (time == null) {
+            System.out.print("Время (ЧЧ:ММ): ");
+            try {
+                time = LocalTime.parse(scanner.nextLine(), DateTimeFormatter.ofPattern("HH:mm"));
+            } catch (Exception e) {
+                System.out.println("Неверный формат.");
+            }
+        }
+        System.out.print("Количество дорожек (по умолчанию 1): ");
+        int lanes = 1;
+        try {
+            lanes = Integer.parseInt(scanner.nextLine());
+        } catch (Exception ignored) {}
+        System.out.print("Контактный телефон: ");
+        String phone = scanner.nextLine();
+        System.out.print("Комментарий (необязательно): ");
+        String comment = scanner.nextLine();
+
+        String email = currentUser != null ? currentUser.email : null;
+        Booking booking = new Booking(email, date, time, lanes, phone, comment);
+        bookings.add(booking);
+        System.out.println("Заявка на бронирование принята (статус: PENDING). Ожидайте звонка администратора.");
+    }
+
+    // Просмотр акций
+    private static void viewPromotions() {
+        System.out.println("\n--- АКЦИИ И БОНУСЫ ---");
+        boolean hasActive = false;
+        for (Promotion p : promotions) {
+            if (p.isActive()) {
+                System.out.println("** " + p.title + " **");
+                System.out.println(p.description);
+                System.out.println("Действует с " + p.startDate + " по " + p.endDate + "\n");
+                hasActive = true;
+            }
+        }
+        if (!hasActive) System.out.println("На данный момент активных акций нет.");
+        if (currentUser != null) {
+            System.out.println("Ваши бонусы: " + currentUser.bonusPoints + " баллов. (100 баллов = 50 руб. скидка)");
+        }
+    }
+
+    // Информация о клубе
+    private static void aboutClub() {
+        System.out.println("\n--- О БОУЛИНГ-КЛУБЕ ---");
+        System.out.println("Современный боулинг-центр с 8 дорожками, рестораном и танцполом.");
+        System.out.println("Адрес: г. Энгельс, ул. Строителей, 15");
+        System.out.println("Телефон: +7 (8453) 55-66-77");
+        System.out.println("Часы работы: 10:00 – 02:00");
+        System.out.println("\nФотогалерея: (симуляция) просторный зал, уютный ресторан, светомузыка на танцполе.");
+    }
+
+    // Новинки и развлечения
+    private static void newsAndEntertainment() {
+        System.out.println("\n--- НОВИНКИ И РАЗВЛЕЧЕНИЯ ---");
+        System.out.println("• Лазертаг на 2 этаже – новинка сезона!");
+        System.out.println("• Караоке-вечера каждую пятницу с 20:00.");
+        System.out.println("• Детский боулинг с низкими бортиками.");
+        System.out.println("Почему мы? – Комфортная атмосфера, профессиональные инструкторы, кухня от шеф-повара.");
+    }
+
+    // Просмотр бронирований пользователя
+    private static void showMyBookings() {
+        if (currentUser == null) {
+            System.out.println("Необходимо войти.");
+            return;
+        }
+        System.out.println("\n--- МОИ БРОНИРОВАНИЯ ---");
+        List<Booking> myBookings = bookings.stream()
+                .filter(b -> currentUser.email.equals(b.email))
+                .collect(Collectors.toList());
+        if (myBookings.isEmpty()) {
+            System.out.println("У вас пока нет бронирований.");
+        } else {
+            for (int i = 0; i < myBookings.size(); i++) {
+                Booking b = myBookings.get(i);
+                System.out.printf("%d. %s %s, дорожек: %d, статус: %s, телефон: %s\n",
+                        i+1, b.date, b.time, b.lanesQty, b.status, b.phone);
+            }
+        }
+    }
+
+    // Админ-панель (простое управление контентом)
+    private static void adminPanel() {
+        if (currentUser == null || !currentUser.role.equals("ADMIN")) {
+            System.out.println("Нет прав.");
+            return;
+        }
+        while (true) {
+            System.out.println("\n--- АДМИН-ПАНЕЛЬ ---");
+            System.out.println("1. Добавить блюдо в меню");
+            System.out.println("2. Редактировать цену блюда");
+            System.out.println("3. Деактивировать блюдо");
+            System.out.println("4. Добавить акцию");
+            System.out.println("5. Просмотреть все бронирования");
+            System.out.println("6. Подтвердить бронирование");
+            System.out.println("0. Выйти из админки");
+            System.out.print("Выбор: ");
+            String choice = scanner.nextLine();
+            switch (choice) {
+                case "1": {
+                    System.out.print("Название: ");
+                    String name = scanner.nextLine();
+                    System.out.print("Категория (Салаты/Горячее/Напитки/Десерты): ");
+                    String cat = scanner.nextLine();
+                    System.out.print("Описание: ");
+                    String desc = scanner.nextLine();
+                    System.out.print("Цена: ");
+                    double price = Double.parseDouble(scanner.nextLine());
+                    int newId = menu.stream().mapToInt(m -> m.id).max().orElse(0) + 1;
+                    menu.add(new MenuItem(newId, name, cat, desc, price, true));
+                    System.out.println("Добавлено!");
+                    break;
+                }
+                case "2": {
+                    System.out.print("ID блюда: ");
+                    int id = Integer.parseInt(scanner.nextLine());
+                    menu.stream().filter(m -> m.id == id).findFirst().ifPresentOrElse(m -> {
+                        System.out.print("Новая цена: ");
+                        m.price = Double.parseDouble(scanner.nextLine());
+                        System.out.println("Обновлено.");
+                    }, () -> System.out.println("Не найдено."));
+                    break;
+                }
+                case "3": {
+                    System.out.print("ID блюда: ");
+                    int id = Integer.parseInt(scanner.nextLine());
+                    menu.stream().filter(m -> m.id == id).findFirst().ifPresentOrElse(m -> {
+                        m.active = false;
+                        System.out.println("Блюдо деактивировано.");
+                    }, () -> System.out.println("Не найдено."));
+                    break;
+                }
+                case "4": {
+                    System.out.print("Заголовок акции: ");
+                    String title = scanner.nextLine();
+                    System.out.print("Описание: ");
+                    String desc = scanner.nextLine();
+                    System.out.print("Дата начала (ГГГГ-ММ-ДД): ");
+                    LocalDate start = LocalDate.parse(scanner.nextLine());
+                    System.out.print("Дата окончания: ");
+                    LocalDate end = LocalDate.parse(scanner.nextLine());
+                    promotions.add(new Promotion(title, desc, start, end));
+                    System.out.println("Акция добавлена.");
+                    break;
+                }
+                case "5": {
+                    System.out.println("Все бронирования:");
+                    for (Booking b : bookings) {
+                        System.out.printf("%s %s | %s дор. | %s | тел: %s | коммент: %s\n",
+                                b.date, b.time, b.lanesQty, b.status, b.phone, b.comment);
+                    }
+                    break;
+                }
+                case "6": {
+                    System.out.print("Введите индекс брони из списка выше: ");
+                    int idx = Integer.parseInt(scanner.nextLine()) - 1;
+                    if (idx >= 0 && idx < bookings.size()) {
+                        bookings.get(idx).status = "CONFIRMED";
+                        System.out.println("Бронирование подтверждено.");
+                    } else System.out.println("Неверный индекс.");
+                    break;
+                }
+                case "0":
+                    return;
+                default:
+                    System.out.println("Неверный выбор.");
+            }
+        }
+    }
+
+    // Основной цикл
+    public static void main(String[] args) {
+        initData();
+        boolean running = true;
+        while (running) {
+            showMainMenu();
+            String choice = scanner.nextLine();
+            if (currentUser == null) {
+                switch (choice) {
+                    case "1": login(); break;
+                    case "2": register(); break;
+                    case "3": showMenu(); break;
+                    case "4": viewPromotions(); break;
+                    case "5": aboutClub(); break;
+                    case "0": running = false; break;
+                    default: System.out.println("Неверный ввод.");
+                }
+            } else {
+                switch (choice) {
+                    case "1": showMenu(); showCartAndCheckout(); break;
+                    case "2": bookLane(); break;
+                    case "3": viewPromotions(); break;
+                    case "4": newsAndEntertainment(); break;
+                    case "5": showMyBookings(); break;
+                    case "6": if (currentUser.role.equals("ADMIN")) adminPanel(); else System.out.println("Неверно."); break;
+                    case "0": currentUser = null; System.out.println("Вы вышли."); break;
+                    default: System.out.println("Неверный ввод.");
+                }
+            }
+        }
+        System.out.println("Спасибо за визит!");
+        scanner.close();
+    }
+}
